@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHAPE Simulation Leaderboard</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #16181b);
+  --text: light-dark(#1a1c1f, #e8eaed);
+  --muted: light-dark(#5f6670, #9aa1ab);
+  --line: light-dark(#dfe2e6, #33373d);
+  --hover: light-dark(#f3f5f7, #1f2226);
+}
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 20px; }
+h1 { font-size: 24px; margin: 0; }
+h2 { font-size: 17px; margin: 32px 0 4px; }
+p { color: var(--muted); margin: 4px 0 20px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 13px; font-weight: 500; color: var(--muted); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+code { font: 13px ui-monospace, monospace; }
+.commit { color: var(--muted); margin-left: 6px; }
+.score { font-size: 18px; font-weight: 600; }
+.version { cursor: pointer; }
+.version:hover { background: var(--hover); }
+.version button { all: unset; cursor: pointer; }
+.version button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.version button::before { content: '▸'; display: inline-block; width: 18px; color: var(--muted); }
+.version button[aria-expanded=true]::before { content: '▾'; }
+.sheets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr)); gap: 16px 36px; align-items: start; padding: 4px 0 16px; }
+.sheets th, .sheets td { font-size: 13px; padding: 4px 6px; }
+.sheets td:first-child { white-space: normal; }
+.sheets .group { font-weight: 600; color: var(--text); padding-top: 14px; }
+.sheets .modifier { padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+<h1>SHAPE Simulation Leaderboard</h1>
+<p>RoboCup@Home 2027 · Pick and Place Challenge · Total Score <span id="total"></span> · Maximum time 7:00 minutes</p>
+<h2>Ranking</h2>
+<div class="scroll">
+<table>
+<thead><tr><th class="num">Rank</th><th>Version</th><th>Run by</th><th class="num">Score</th><th class="num">Time</th><th class="num">Attempts</th><th>Date</th></tr></thead>
+<tbody id="ranking"></tbody>
+</table>
+</div>
+<h2>Recent Evaluations</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Date</th><th>Version</th><th>Run by</th><th class="num">Score</th><th class="num">Time</th><th class="num">Attempts</th></tr></thead>
+<tbody id="recent"></tbody>
+</table>
+</div>
+</main>
+<script>
+// Score sheet of rulebook 5.2: [key in the result file, action, points, maximum count, modifier]
+const SHEET = [
+  ['', [
+    ['navigate', 'Navigate to the table', 15, 1],
+    ['recognize', 'Correctly recognize an object', 10, 14],
+    ['shelf_placement', 'Perceive objects on a shelf and indicate the correct placement', 30, 4]]],
+  ['Picking', [
+    ['pick', 'Picking up an object for transportation', 50, 14],
+    ['pick_first', 'First Pick Bonus', 100, 1, true],
+    ['pick_floor', 'From the floor', 30, 1, true],
+    ['pick_cutlery', 'Cutlery', 50, 2, true],
+    ['pick_plate', 'Plate', 100, 1, true],
+    ['pick_tab', 'Dishwasher tab', 100, 1, true],
+    ['pick_common', 'Common object from auxiliary table', -20, 2, true]]],
+  ['Placing', [
+    ['place', 'Place an object in its designated location', 40, 14],
+    ['place_dishwasher', 'Correctly in the dishwasher', 70, 3, true],
+    ['place_similar', 'Next to similar objects in the cabinet', 20, 2, true],
+    ['place_breakfast_area', 'Area around breakfast items is not cleaned', -30, 4, true],
+    ['place_tab', 'In the dishwasher tab slot inside the dishwasher', 160, 1, true],
+    ['place_common', 'Common object from auxiliary table', -20, 2, true]]],
+  ['Extra Rewards', [
+    ['rack', 'Pull or push the dishwasher rack', 100, 2],
+    ['door', 'Open or close the dishwasher door without assistance', 200, 2],
+    ['open_milk', 'Open milk container without assistance', 400, 1],
+    ['pour', 'Pour cereal or milk into the bowl without assistance', 200, 2]]],
+  ['Penalties', [
+    ['dropped_placing', 'Objects thrown or dropped while placing', -40, 14],
+    ['breakfast_setting', 'Breakfast not served in a typical meal setting', -50, 1],
+    ['dropped_floor', 'Objects dropped on the floor', -40, 14],
+    ['spilled', 'Spilling cereal and milk while pouring', -100, 2],
+    ['human_reposition', 'Human assistance: object repositioned by a person', -30, 14],
+    ['human_handover', 'Human assistance: handover', -100, 28],
+    ['human_environment', 'Human assistance: environment changes (per item)', -100, null]]],
+];
+const RANKING_ROWS = 10;
+const RECENT_ROWS = 5;
+const ACTIONS = SHEET.flatMap(([, actions]) => actions);
+const TOTAL = ACTIONS.reduce((sum, [, , points, max]) => sum + (points > 0 ? points * max : 0), 0);
+
+const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
+const score = attempt => Math.max(0, ACTIONS.reduce((sum, [key, , points]) => sum + points * (attempt.counts[key] ?? 0), 0));
+const number = value => String(Math.round(value * 10) / 10).replace('-', '–');
+const time = seconds => `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}`;
+const escape = text => { const node = document.createElement('i'); node.textContent = text; return node.innerHTML; };
+
+const averaged = result => ({ ...result, score: mean(result.attempts.map(score)), time: mean(result.attempts.map(a => a.time_s)) });
+
+// Evaluations of the same three commits are one version; its score is the average over all attempts.
+function rank(results) {
+  const versions = new Map();
+  for (const result of results) {
+    const key = ['2027_at_home', '2027_at_home_sim', '2027_at_home_robot'].map(name => result.commits[name]).join();
+    const version = versions.get(key) ?? { ...result, attempts: [] };
+    version.attempts.push(...result.attempts);
+    version.run_by = [...new Set([...version.run_by.split(', '), result.run_by])].join(', ');
+    if (result.date > version.date) version.date = result.date;
+    versions.set(key, version);
+  }
+  return [...versions.values()].map(averaged).sort((a, b) => b.score - a.score || a.time - b.time);
+}
+
+function sheetTable(groups, attempts) {
+  const rows = groups.map(([name, actions]) => (name && `<tr><td class="group" colspan="4">${name}</td></tr>`) +
+    actions.map(([key, action, points, max, modifier]) => {
+      const count = mean(attempts.map(attempt => attempt.counts[key] ?? 0));
+      return `<tr><td class="${modifier ? 'modifier' : ''}">${action}</td>
+        <td class="num">${max > 1 ? `${max}×` : ''}${number(points)}</td>
+        <td class="num">${points > 0 ? `${Math.round(count / max * 100)}%` : ''}</td>
+        <td class="num">${number(count * points)}</td></tr>`;
+    }).join('')).join('');
+  return `<table><thead><tr><th>Action</th><th class="num">Score</th><th class="num">Success rate</th><th class="num">Result</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// Adds one row per entry, which opens its score sheet. cells(entry, index) gives the cells before and after the shared ones.
+function addRows(id, entries, cells) {
+  const body = document.getElementById(id);
+  if (!entries.length) body.innerHTML = '<tr><td colspan="7">No results yet.</td></tr>';
+  entries.forEach((entry, index) => {
+    const [first, last] = cells(entry, index);
+    body.insertAdjacentHTML('beforeend', `
+      <tr class="version">${first}
+        <td><button aria-expanded="false"><code>${escape(entry.branch)}</code><code class="commit">${escape(entry.commits['2027_at_home'].slice(0, 7))}</code></button></td>
+        <td>${escape(entry.run_by)}</td><td class="num score">${number(entry.score)}</td>
+        <td class="num">${time(entry.time)}</td><td class="num">${entry.attempts.length}</td>${last}</tr>
+      <tr hidden><td colspan="7"><div class="sheets">${sheetTable(SHEET.slice(0, 3), entry.attempts)}${sheetTable(SHEET.slice(3), entry.attempts)}</div></td></tr>`);
+    const details = body.lastElementChild, row = details.previousElementSibling;
+    row.onclick = () => {
+      details.hidden = !details.hidden;
+      row.querySelector('button').setAttribute('aria-expanded', !details.hidden);
+    };
+  });
+}
+
+function show(results) {
+  const date = entry => `<td>${escape(entry.date.slice(0, 10))}</td>`;
+  const recent = results.map(averaged).sort((a, b) => b.date.localeCompare(a.date));
+  addRows('ranking', rank(results).slice(0, RANKING_ROWS), (entry, index) => [`<td class="num">${index + 1}</td>`, date(entry)]);
+  addRows('recent', recent.slice(0, RECENT_ROWS), entry => [date(entry), '']);
+}
+
+document.getElementById('total').textContent = TOTAL;
+fetch('results.json').then(response => response.json()).then(show);
+</script>
+</body>
+</html>
