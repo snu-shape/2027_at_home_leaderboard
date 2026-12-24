@@ -100,18 +100,17 @@ const ACTIONS = SHEET.flatMap(([, actions]) => actions);
 const TOTAL = ACTIONS.reduce((sum, [, , points, max]) => sum + (points > 0 ? points * max : 0), 0);
 
 const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
-const score = attempt => Math.max(0, ACTIONS.reduce((sum, [key, , points]) => sum + points * (attempt.counts[key] ?? 0), 0));
 const number = value => String(Math.round(value * 10) / 10).replace('-', '–');
 const time = seconds => `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}`;
 const escape = text => { const node = document.createElement('i'); node.textContent = text; return node.innerHTML; };
 
-const averaged = result => ({ ...result, score: mean(result.attempts.map(score)), time: mean(result.attempts.map(a => a.time_s)) });
+const averaged = result => ({ ...result, score: mean(result.attempts.map(a => a.total)), time: mean(result.attempts.map(a => a.time_s)) });
 
 // Evaluations of the same three commits are one version; its score is the average over all attempts.
 function rank(results) {
   const versions = new Map();
   for (const result of results) {
-    const key = ['2027_at_home', '2027_at_home_sim', '2027_at_home_robot'].map(name => result.commits[name]).join();
+    const key = ['2027_at_home_picknplace', '2027_at_home_sim', '2027_at_home_robot'].map(name => result.commits[name]).join();
     const version = versions.get(key) ?? { ...result, attempts: [] };
     version.attempts.push(...result.attempts);
     version.run_by = [...new Set([...version.run_by.split(', '), result.run_by])].join(', ');
@@ -141,7 +140,7 @@ function addRows(id, entries, cells) {
     const [first, last] = cells(entry, index);
     body.insertAdjacentHTML('beforeend', `
       <tr class="version">${first}
-        <td><button aria-expanded="false"><code>${escape(entry.branch)}</code><code class="commit">${escape(entry.commits['2027_at_home'].slice(0, 7))}</code></button></td>
+        <td><button aria-expanded="false"><code>${escape(entry.branch)}</code><code class="commit">${escape(entry.commits['2027_at_home_picknplace'].slice(0, 7))}</code></button></td>
         <td>${escape(entry.run_by)}</td><td class="num score">${number(entry.score)}</td>
         <td class="num">${time(entry.time)}</td><td class="num">${entry.attempts.length}</td>${last}</tr>
       <tr hidden><td colspan="7"><div class="sheets">${sheetTable(SHEET.slice(0, 3), entry.attempts)}${sheetTable(SHEET.slice(3), entry.attempts)}</div></td></tr>`);
